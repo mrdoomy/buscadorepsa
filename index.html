@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { padding: 8px; background: #f8fafc; color: #1e293b; width: 100%; }
+    .search-box { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; width: 100%; }
+    @media(min-width: 480px) {
+      .search-box { flex-direction: row; }
+    }
+    input { 
+      flex: 1; 
+      width: 100%;
+      padding: 12px; 
+      border: 1px solid #cbd5e1; 
+      border-radius: 8px; 
+      font-size: 16px; 
+      outline: none; 
+      background: #ffffff;
+    }
+    input:focus { border-color: #2563eb; }
+    button { 
+      background: #2563eb; 
+      color: #ffffff; 
+      border: none; 
+      padding: 12px 18px; 
+      border-radius: 8px; 
+      font-weight: 600; 
+      font-size: 14px; 
+      cursor: pointer; 
+    }
+    .status { font-size: 13px; color: #64748b; margin-bottom: 10px; text-align: center; }
+    .tag { display: inline-block; background: #dbeafe; color: #1d4ed8; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-size: 11px; }
+    .card { 
+      background: #ffffff; 
+      border: 1px solid #e2e8f0; 
+      border-radius: 8px; 
+      padding: 12px 14px; 
+      margin-bottom: 8px; 
+      box-shadow: 0 1px 2px rgba(0,0,0,0.04); 
+    }
+    .card-title { 
+      font-size: 15px; 
+      font-weight: 700; 
+      color: #0f172a; 
+      margin-bottom: 6px; 
+      border-bottom: 1px solid #f1f5f9; 
+      padding-bottom: 4px; 
+    }
+    .details { 
+      display: grid; 
+      grid-template-columns: 1fr; 
+      gap: 5px; 
+      font-size: 13px; 
+    }
+    @media(min-width: 480px) { 
+      .details { grid-template-columns: 1fr 1fr; } 
+    }
+    .full-row {
+      grid-column: 1 / -1;
+      background: #f1f5f9;
+      padding: 6px 8px;
+      border-radius: 6px;
+      margin-top: 2px;
+    }
+    .label { color: #64748b; font-weight: 600; }
+  </style>
+</head>
+<body>
+
+  <div class="search-box">
+    <input type="text" id="txtBuscar" placeholder="Nombre afiliado, código ubicación o N° medidor..." inputmode="search">
+    <button onclick="buscarAfiliado()">Buscar</button>
+  </div>
+
+  <div id="msgEstado" class="status">Ingresa un nombre, código de ubicación o número de medidor.</div>
+  <div id="listaResultados"></div>
+
+  <script>
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxrubPAidxocCjcYZBUtX0LEm1V-amY-G5XjdJBKlpxInPZ1uu83AiMNJh_4G8gGS0/exec";
+
+    // Variables globales para guardar el GPS en segundo plano sin frenar la búsqueda
+    let gpsLat = "";
+    let gpsLon = "";
+
+    function iniciarGPS() {
+      if ("geolocation" in navigator) {
+        navigator.geolocation.watchPosition(
+          (pos) => {
+            gpsLat = pos.coords.latitude.toFixed(6);
+            gpsLon = pos.coords.longitude.toFixed(6);
+          },
+          (err) => {
+            // Si el usuario rechaza o no hay señal GPS, no interrumpe la app
+          },
+          {
+            enableHighAccuracy: true,
+            maximumAge: 15000, // Reutiliza posición reciente de hasta 15 segundos
+            timeout: 5000
+          }
+        );
+      }
+    }
+
+    // Inicia la captura GPS apenas carga la página
+    window.addEventListener("load", iniciarGPS);
+
+    function obtenerIdDispositivo() {
+      try {
+        let uid = localStorage.getItem("epsa_device_uid");
+        if (!uid) {
+          uid = "DEV-" + Math.random().toString(36).substring(2, 8).toUpperCase();
+          localStorage.setItem("epsa_device_uid", uid);
+        }
+        return uid;
+      } catch (e) {
+        return "DEV-PRIVADO";
+      }
+    }
+
+    async function obtenerInfoDispositivo() {
+      try {
+        if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+          const datos = await navigator.userAgentData.getHighEntropyValues([
+            "model",
+            "platform",
+            "platformVersion"
+          ]);
+          if (datos.model) {
+            return `${datos.platform || "Dispositivo"} - Modelo: ${datos.model}`;
+          }
+        }
+      } catch (e) {}
+
+      const ua = navigator.userAgent;
+      const androidMatch = ua.match(/Android\s+([0-9.]+);\s+([^;)]+)/);
+      if (androidMatch) {
+        return `Android ${androidMatch[1]} (${androidMatch[2].trim()})`;
+      }
+      if (/iPhone|iPad/i.test(ua)) return "iPhone / iOS";
+      if (/Windows NT 10/i.test(ua)) return "PC Windows 10/11";
+      if (/Mac OS X/i.test(ua)) return "PC Mac";
+      if (/Linux/i.test(ua)) return "Linux";
+      return "Navegador Web";
+    }
+
+    document.getElementById("txtBuscar").addEventListener("keypress", (e) => {
+      if (e.key === "Enter") buscarAfiliado();
+    });
+
+    function analizarEntrada(texto) {
+      if (texto.includes("-")) return "UBICACION";
+      if (/^[A-ZÑÁÉÍÓÚ]/i.test(texto)) return "NOMBRE";
+      return "MEDIDOR";
+    }
+
+    async function buscarAfiliado() {
+      const q = document.getElementById("txtBuscar").value.trim();
+      const estado = document.getElementById("msgEstado");
+      const contenedor = document.getElementById("listaResultados");
+
+      if (!q) {
+        estado.textContent = "Por favor ingresa un parámetro de búsqueda.";
+        return;
+      }
+
+      const tipo = analizarEntrada(q);
+      const cacheKey = `epsa_${tipo}_${q.toUpperCase()}`;
+      
+      let enCache = null;
+      try {
+        enCache = sessionStorage.getItem(cacheKey);
+      } catch (e) {}
+
+      if (enCache) {
+        mostrarResultados(JSON.parse(enCache), q, tipo, true);
+        return;
+      }
+
+      const uid = obtenerIdDispositivo();
+      const dev = await obtenerInfoDispositivo();
+
+      estado.innerHTML = `Consultando en <span class="tag">${tipo}</span>...`;
+      contenedor.innerHTML = "";
+
+      try {
+        const url = `${SCRIPT_URL}?q=${encodeURIComponent(q)}&tipo=${tipo}&uid=${encodeURIComponent(uid)}&dev=${encodeURIComponent(dev)}&lat=${encodeURIComponent(gpsLat)}&lon=${encodeURIComponent(gpsLon)}`;
+        const respuesta = await fetch(url);
+        const json = await respuesta.json();
+        const lista = json.results || [];
+
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(lista));
+        } catch (e) {}
+        
+        mostrarResultados(lista, q, tipo, false);
+
+      } catch (err) {
+        console.error(err);
+        estado.textContent = "Error de conexión con la base de datos.";
+      }
+    }
+
+    function mostrarResultados(lista, q, tipo, instantaneo) {
+      const estado = document.getElementById("msgEstado");
+      const contenedor = document.getElementById("listaResultados");
+
+      if (lista.length === 0) {
+        estado.innerHTML = `No se encontraron resultados para "${q}" en <span class="tag">${tipo}</span>.`;
+        return;
+      }
+
+      estado.innerHTML = `Resultados encontrados: ${lista.length} <span class="tag">${tipo}</span> ${instantaneo ? '(Caché)' : ''}`;
+
+      contenedor.innerHTML = lista.map(item => `
+        <div class="card">
+          <div class="card-title">${item.nombre || "SIN NOMBRE"}</div>
+          <div class="details">
+            <div><span class="label">Código Ubicación:</span> ${item.ubicacion || "-"}</div>
+            <div><span class="label">Dirección:</span> ${item.direccion || "-"}</div>
+            <div><span class="label">Categoría:</span> ${item.categoria || "-"}</div>
+            <div><span class="label">Medidor:</span> ${item.numeroMedidor || "Sin medidor"} (Sigla: ${item.siglaMedidor || "-"})</div>
+            <div class="full-row"><span class="label">Descripción Trabajo:</span> ${item.descripcionTrabajo || "-"}</div>
+            <div class="full-row"><span class="label">Observaciones:</span> ${item.observaciones || "-"}</div>
+          </div>
+        </div>
+      `).join("");
+    }
+  </script>
+</body>
+</html>
